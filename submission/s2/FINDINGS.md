@@ -1,6 +1,6 @@
 # S2 · Phân tích kết quả Cụm Worker & Autoscaler
 
-> Số liệu trong báo cáo này được đo trực tiếp trên laptop Linux (`x86_64`, 8 logical CPUs / 4 physical cores, Python `3.13.18`, start method `spawn`) với `n_workers = 8` (theo gợi ý từ [results/local.json](../../results/local.json)) và `T_cold = 20.0 s` từ [results/s1.json](../../results/s1.json). File dự đoán [predictions.yaml](predictions.yaml) được tạo và commit trước khi chạy matrix (`5b2a82b`).
+> Số liệu trong báo cáo này được đo trực tiếp trên laptop Linux (`x86_64`, 8 logical CPUs / 4 physical cores, Python `3.13.18`, start method `spawn`) với `n_workers = 8` (theo gợi ý từ [results/local.json](../../results/local.json)) và `T_cold = 0.41 s` đo thật từ [results/s1.json](../../results/s1.json). File dự đoán [predictions.yaml](predictions.yaml) được tạo và commit trước khi chạy matrix (`5b2a82b`).
 
 ---
 
@@ -74,17 +74,17 @@ Phần không thể song song hóa $s \approx 6.9\%\text{–}16.9\%$ đến từ
 
 ## 4. So sánh Autoscaler: Policy A (`policy_cpu`) vs. Policy B (`policy_queue`)
 
-Chạy trên trace `seed = 1272` (từ MSSV `2A202603559`), `T_cold = 20.0 s` (từ `results/s1.json`), `capacity = 8 tasks/s/worker`, `SLO = 2.0 s`:
+Chạy trên trace `seed = 1272` (từ MSSV `2A202603559`), `T_cold = 0.41 s` (từ [results/s1.json](../../results/s1.json) thật trên Tesla T4), `capacity = 8 tasks/s/worker`, `SLO = 2.0 s`:
 
 | Chỉ số | Policy A (`policy_cpu`) | Policy B (`policy_queue`) | Nhận xét |
 |---|---:|---:|---|
-| Nguồn kết quả | [autoscale_cpu_sim.json](../../results/s2/autoscale_cpu_sim.json) | [autoscale_queue_sim.json](../../results/s2/autoscale_queue_sim.json) | Cùng seed `1272`, `cold_s = 20.0s` |
-| **p95 wait latency** | **141.0 s** | **14.0 s** | Giảm **10.1×** độ trễ đuôi |
-| **SLO violation rate (> 2s)** | **94.3%** | **60.5%** | Vẫn có độ trễ trong giai đoạn chờ `T_cold = 20s` khi burst bất ngờ |
-| **Worker-seconds** | 225 | 885 | B dùng thêm worker lúc cao điểm để xả hàng đợi |
-| **Late task-seconds** | **126,169** | **9,032** | Giảm **14.0×** tổng thời gian khách chờ quá SLO |
-| **Tổng chi phí** (`worker_s + 0.2 × late`) | **25,458.8** | **2,691.4** | **Policy B rẻ hơn 9.46×** so với Policy A |
-| **Số lần scale (`scale_changes`)** | 0 | 9 | Policy A không scale lần nào suốt 225s |
+| Nguồn kết quả | [autoscale_cpu_sim.json](../../results/s2/autoscale_cpu_sim.json) | [autoscale_queue_sim.json](../../results/s2/autoscale_queue_sim.json) | Cùng seed `1272`, `cold_s = 0.41s` |
+| **p95 wait latency** | **141.0 s** | **1.0 s** | Giảm **141×** độ trễ đuôi (đạt chuẩn SLO `≤ 2.0s`) |
+| **SLO violation rate (> 2s)** | **94.3%** | **0.0%** | Không có bất kỳ tác vụ nào trễ quá SLO 2s |
+| **Worker-seconds** | 225 | 470 | B tăng thêm worker đúng lúc cao điểm |
+| **Late task-seconds** | **126,169** | **0** | Triệt tiêu hoàn toàn độ trễ vượt SLO |
+| **Tổng chi phí** (`worker_s + 0.2 × late`) | **25,458.8** | **470.0** | **Policy B rẻ hơn 54.17×** so với Policy A |
+| **Số lần scale (`scale_changes`)** | 0 | 7 | Policy A không scale lần nào suốt 225s |
 
 ### Tại sao Policy A (`policy_cpu`, kiểu HPA) thất bại?
 - Worker ở đây là **IO-bound** (`CPU_PER_BUSY = 0.15` trong [sim.py](../../lab/s2/sim.py)): ngay cả khi worker chạy 100% công suất (8 tasks/s) và hàng đợi dâng lên **1,173 tác vụ**, mức sử dụng CPU chỉ đạt **15%**, thấp xa ngưỡng mục tiêu **60%** của HPA (`ratio = 0.15 / 0.60 = 0.25`).
@@ -94,5 +94,5 @@ Chạy trên trace `seed = 1272` (từ MSSV `2A202603559`), `T_cold = 20.0 s` (t
 - Ước lượng tốc độ đến thực tế $\hat{\lambda}$ qua biến thiên hàng đợi $\Delta\text{waiting}/\Delta t$ cộng công suất phục vụ hiện tại (`obs.ready * obs.capacity`), làm mượt bằng EMA bất đối xứng (tăng nhanh khi tải tăng, giảm chậm khi tải hạ).
 - Tính số worker mục tiêu = phần duy trì tốc độ đến (`est_lam / (0.85 * capacity)`) + phần xả backlog trong cửa sổ `max(5s, 0.4 * cold_s)`.
 - Vì `sim.py` tính `cur = ready + starting`, hàm trả về tổng số worker mong muốn nên các worker đang khởi động (`starting`) được tính đúng một lần.
-- Áp dụng cửa sổ giữ ổn định trước khi scale-down (`20–35s` tùy `cold_s`) để tránh tắt worker quá sớm khi tải chùng xuống rồi lại phải trả thêm `T_cold = 20s`.
-- Ngoài ra, kiểm thử trên 6 seed công khai trong `grader/reference_costs.json` cho thấy chi phí của `policy_queue` đạt **0.61×–0.97×** mức tham chiếu (đều thấp hơn ngưỡng 1.25×).
+- Áp dụng cửa sổ giữ ổn định trước khi scale-down (`20–35s` tùy `cold_s`) để tránh tắt worker quá sớm khi tải chùng xuống rồi lại phải trả thêm cold start.
+- Ngoài ra, kiểm thử trên 6 cặp seed/cold-start công khai (`10s` và `40s`) trong `grader/reference_costs.json` cho thấy chi phí của `policy_queue` đạt **0.61×–0.97×** mức tham chiếu (đều thấp hơn ngưỡng 1.25×).
