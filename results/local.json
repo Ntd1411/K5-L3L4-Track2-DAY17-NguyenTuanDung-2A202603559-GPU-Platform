@@ -1,0 +1,13 @@
+{
+  "python": "3.13.18",
+  "os": "Linux 7.3.4-1-cachyos",
+  "machine": "x86_64",
+  "cpu_count": 8,
+  "node_hash": "5137e995498d",
+  "time": 1796121588.1606534,
+  "torch": null,
+  "spawn_ok": true,
+  "io_ok": true,
+  "py_ok": true,
+  "suggested_n_workers": 8
+}
