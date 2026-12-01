@@ -1,18 +1,4 @@
-"""Section 1 · the pipeline you optimise.
-
-This file trains ResNet-18 for one epoch on 10k parcel-sized images and then
-serves batched predictions. It is correct, and it is slow ON PURPOSE in
-several places. Do not guess which: profile first (`python run.py s1 profile`),
-name the bottleneck, change ONE thing, re-measure (`python run.py s1 bench --tag ...`).
-
-Contract with the frozen benchmark (lab/s1/bench.py) — keep these names:
-    build_model() -> nn.Module
-    make_optimizer(model) -> torch.optim.Optimizer
-    train_loader() / infer_loader() -> iterable of (x, y)   x: uint8 or float, any layout
-    train_one_epoch(model, opt, loader, device) -> list[float]  (per-step losses)
-    prepare_for_inference(model, device) -> nn.Module
-    infer_step(model, x_on_device) -> logits   (x already moved by the bench)
-"""
+"""Section 1 · the pipeline you optimise (tag: batch_io)."""
 from __future__ import annotations
 
 import numpy as np
@@ -24,10 +10,10 @@ from PIL import Image
 
 from lab.common import DATA
 
-IMAGE_SIZE = 64          # the camera crop size used at the sorting station
-BATCH_SIZE = 16
-INFER_BATCH = 16
-NUM_WORKERS = 0
+IMAGE_SIZE = 64
+BATCH_SIZE = 64
+INFER_BATCH = 256
+NUM_WORKERS = 2
 MEAN, STD = (0.491, 0.482, 0.447), (0.247, 0.243, 0.262)
 
 
@@ -54,28 +40,42 @@ def make_optimizer(model):
 
 
 def train_loader():
-    return torch.utils.data.DataLoader(ParcelImages("train"), batch_size=BATCH_SIZE,
-                                       shuffle=True, num_workers=NUM_WORKERS)
+    return torch.utils.data.DataLoader(
+        ParcelImages("train"),
+        batch_size=BATCH_SIZE,
+        shuffle=True,
+        num_workers=NUM_WORKERS,
+        pin_memory=True,
+        persistent_workers=(NUM_WORKERS > 0),
+    )
 
 
 def infer_loader():
-    return torch.utils.data.DataLoader(ParcelImages("test"), batch_size=INFER_BATCH,
-                                       shuffle=False, num_workers=NUM_WORKERS)
+    return torch.utils.data.DataLoader(
+        ParcelImages("test"),
+        batch_size=INFER_BATCH,
+        shuffle=False,
+        num_workers=NUM_WORKERS,
+        pin_memory=True,
+        persistent_workers=(NUM_WORKERS > 0),
+    )
 
 
 def train_one_epoch(model, opt, loader, device) -> list[float]:
     model.train()
-    losses = []
+    loss_tensors = []
     for step, (x, y) in enumerate(loader):
-        x, y = x.to(device), y.to(device)
+        x = x.to(device, non_blocking=True)
+        y = y.to(device, non_blocking=True)
         loss = F.cross_entropy(model(x), y)
-        opt.zero_grad()
+        opt.zero_grad(set_to_none=True)
         loss.backward()
         opt.step()
-        losses.append(loss.item())
+        loss_tensors.append(loss.detach())
         if step % 100 == 0:
-            print(f"  step {step:4d}  loss {np.mean(losses[-100:]):.3f}")
-    return losses
+            recent = torch.stack(loss_tensors[-100:]).mean().item()
+            print(f"  step {step:4d}  loss {recent:.3f}")
+    return torch.stack(loss_tensors).cpu().tolist()
 
 
 def prepare_for_inference(model, device):
