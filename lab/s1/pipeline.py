@@ -1,4 +1,4 @@
-"""Section 1 · the pipeline you optimise (tag: gpu_preproc)."""
+"""Section 1 · the pipeline you optimise (tag: amp)."""
 from __future__ import annotations
 
 import numpy as np
@@ -77,17 +77,21 @@ def infer_loader():
 
 
 def train_one_epoch(model, opt, loader, device) -> list[float]:
-    if device.type == "cuda":
+    use_amp = device.type == "cuda"
+    if use_amp:
         torch.backends.cudnn.benchmark = True
+    scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
     model.train()
     loss_tensors = []
     for step, (x, y) in enumerate(loader):
         x = _preprocess_gpu(x.to(device, non_blocking=True))
         y = y.to(device, non_blocking=True)
-        loss = F.cross_entropy(model(x), y)
         opt.zero_grad(set_to_none=True)
-        loss.backward()
-        opt.step()
+        with torch.amp.autocast("cuda", dtype=torch.float16, enabled=use_amp):
+            loss = F.cross_entropy(model(x), y)
+        scaler.scale(loss).backward()
+        scaler.step(opt)
+        scaler.update()
         loss_tensors.append(loss.detach())
         if step % 100 == 0:
             recent = torch.stack(loss_tensors[-100:]).mean().item()
@@ -96,11 +100,16 @@ def train_one_epoch(model, opt, loader, device) -> list[float]:
 
 
 def prepare_for_inference(model, device):
+    model = model.to(device).eval()
     if device.type == "cuda":
         torch.backends.cudnn.benchmark = True
-    return model.to(device).eval()
+        model = model.to(dtype=torch.float16, memory_format=torch.channels_last)
+    return model
 
 
 @torch.no_grad()
 def infer_step(model, x):
-    return model(_preprocess_gpu(x))
+    xp = _preprocess_gpu(x)
+    if xp.device.type == "cuda":
+        xp = xp.to(dtype=torch.float16, memory_format=torch.channels_last)
+    return model(xp)
