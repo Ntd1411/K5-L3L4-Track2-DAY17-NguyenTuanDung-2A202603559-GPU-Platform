@@ -1,4 +1,4 @@
-"""Section 1 · the pipeline you optimise (tag: workers8)."""
+"""Section 1 · the pipeline you optimise (tag: amp)."""
 from __future__ import annotations
 
 import numpy as np
@@ -11,7 +11,7 @@ from lab.common import DATA
 IMAGE_SIZE = 64
 BATCH_SIZE = 128
 INFER_BATCH = 256
-NUM_WORKERS = 8
+NUM_WORKERS = 2
 MEAN, STD = (0.491, 0.482, 0.447), (0.247, 0.243, 0.262)
 
 _NORM_CACHE: dict[tuple[str, int | None], tuple[torch.Tensor, torch.Tensor]] = {}
