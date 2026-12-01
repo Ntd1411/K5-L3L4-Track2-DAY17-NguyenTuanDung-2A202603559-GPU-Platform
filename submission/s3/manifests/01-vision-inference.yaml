@@ -1,0 +1,85 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vision-inference
+  namespace: logix-sorting
+  labels:
+    app: vision-inference
+    tier: gpu
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: vision-inference
+  template:
+    metadata:
+      labels:
+        app: vision-inference
+        tier: gpu
+    spec:
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: triton-resnet18
+          image: registry.logix-vn.internal/sorting/vision-inference:1.4.0-t4-fp16
+          ports:
+            - name: http
+              containerPort: 8000
+            - name: metrics
+              containerPort: 8002
+          env:
+            - name: MAX_BATCH_SIZE
+              value: "256"
+            - name: BATCH_WAIT_MS
+              value: "10"
+            - name: PRECISION
+              value: "fp16"
+          resources:
+            requests:
+              cpu: "2"
+              memory: "6Gi"
+              nvidia.com/gpu: 1
+            limits:
+              cpu: "4"
+              memory: "8Gi"
+              nvidia.com/gpu: 1
+          # Model weights + FP16 warmup take ~20s (T_cold_s); startupProbe protects cold boot.
+          startupProbe:
+            httpGet:
+              path: /readyz
+              port: 8000
+            initialDelaySeconds: 10
+            periodSeconds: 2
+            failureThreshold: 15
+          # Readiness only succeeds once ResNet-18 weights and GPU warmup batch complete.
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8000
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 2
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8000
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 3
+      nodeSelector:
+        accelerator: nvidia-tesla-t4
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: vision-inference
+  namespace: logix-sorting
+spec:
+  selector:
+    app: vision-inference
+  ports:
+    - name: http
+      port: 8000
+      targetPort: 8000
+    - name: metrics
+      port: 8002
+      targetPort: 8002

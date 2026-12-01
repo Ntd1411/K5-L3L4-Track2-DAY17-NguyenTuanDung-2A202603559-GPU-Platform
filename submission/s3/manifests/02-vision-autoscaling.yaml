@@ -1,0 +1,51 @@
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: vision-inference-queue-scaler
+  namespace: logix-sorting
+spec:
+  scaleTargetRef:
+    name: vision-inference
+  pollingInterval: 5
+  cooldownPeriod: 60
+  minReplicaCount: 1
+  maxReplicaCount: 6
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleUp:
+          stabilizationWindowSeconds: 0
+          policies:
+            - type: Pods
+              value: 2
+              periodSeconds: 10
+        scaleDown:
+          stabilizationWindowSeconds: 45
+          policies:
+            - type: Pods
+              value: 1
+              periodSeconds: 30
+  triggers:
+    - type: prometheus
+      metadata:
+        serverAddress: http://prometheus.monitoring.svc:9090
+        metricName: vision_queue_depth
+        query: sum(logix_vision_queue_waiting_frames)
+        threshold: "256"
+    - type: cron
+      metadata:
+        timezone: Asia/Ho_Chi_Minh
+        start: 45 17 * * *
+        end: 15 22 * * *
+        desiredReplicas: "2"
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: vision-inference-pdb
+  namespace: logix-sorting
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: vision-inference

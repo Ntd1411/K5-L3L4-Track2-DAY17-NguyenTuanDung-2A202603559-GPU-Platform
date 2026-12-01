@@ -1,0 +1,76 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: preprocess-gateway
+  namespace: logix-sorting
+  labels:
+    app: preprocess-gateway
+    tier: cpu
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: preprocess-gateway
+  template:
+    metadata:
+      labels:
+        app: preprocess-gateway
+        tier: cpu
+    spec:
+      containers:
+        - name: gateway
+          image: registry.logix-vn.internal/sorting/preprocess-gateway:1.4.0
+          ports:
+            - name: http
+              containerPort: 8080
+          resources:
+            requests:
+              cpu: "2"
+              memory: "2Gi"
+            limits:
+              cpu: "4"
+              memory: "4Gi"
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8080
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            periodSeconds: 10
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: preprocess-gateway
+  namespace: logix-sorting
+spec:
+  selector:
+    app: preprocess-gateway
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: preprocess-gateway-hpa
+  namespace: logix-sorting
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: preprocess-gateway
+  minReplicas: 3
+  maxReplicas: 16
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70

@@ -1,0 +1,85 @@
+# Section 3 · LogiX-VN Parcel Visual Classification & Sorting Platform
+app:
+  name: "LogiX-VN Parcel Visual Classification & Sorting"
+  one_line: "Real-time conveyor camera classification and chute routing for 20 regional parcel sorting hubs (100x single-station scale)."
+
+load:
+  peak_rps: 4000
+  peak_to_avg: 4.0
+  slo_p95_ms: 200
+  assumption_why: >
+    Prototype measures 1 sorting line at ~40 parcels/s; 100x expansion covers 20 regional hubs
+    operating 5 high-speed cross-belt sorters each (200 parcels/s/hub = 4,000 parcels/s peak during
+    18:00-22:00 flash-sale shifts; 24h average is 1,000 parcels/s, peak_to_avg = 4.0). Physical
+    conveyor travel from camera gate to diverter arm leaves a strict 200 ms p95 budget.
+
+tiers:
+  - name: "preprocess-gateway"
+    kind: "Deployment"
+    bound: "cpu"
+    load_share: 1.0
+    per_replica_rps: 500.0
+    target_util: 0.7
+    replicas_peak: 12        # ceil(4000 * 1.0 / (500 * 0.7)) = ceil(11.43) = 12
+    replicas_min: 3
+    latency_s: 0.015
+    in_flight: 60.0          # L = 4000 * 0.015 = 60.0
+    cold_start_s: 5.0
+    scale_signal: "cpu"
+    gpu: {type: "none", per_replica: 0, sharing: "none"}
+
+  - name: "vision-inference"
+    kind: "InferenceService"
+    bound: "gpu"
+    load_share: 1.0
+    per_replica_rps: 2500.0  # X_gpu_img_s from results/s1.json
+    target_util: 0.7
+    replicas_peak: 3         # ceil(4000 * 1.0 / (2500 * 0.7)) = ceil(2.29) = 3
+    replicas_min: 1
+    latency_s: 0.110         # p95_ms = 110.0 ms from results/s1.json
+    in_flight: 440.0         # L = 4000 * 0.110 = 440.0
+    cold_start_s: 20.0       # T_cold_s = 20.0 s from results/s1.json
+    scale_signal: "queue_depth"
+    gpu: {type: "Tesla T4", per_replica: 1, sharing: "dedicated"}
+
+  - name: "routing-dispatch"
+    kind: "Deployment"
+    bound: "io"
+    load_share: 1.0
+    per_replica_rps: 800.0
+    target_util: 0.7
+    replicas_peak: 8         # ceil(4000 * 1.0 / (800 * 0.7)) = ceil(7.14) = 8
+    replicas_min: 2
+    latency_s: 0.060         # matches S2 W3 60 ms remote IO call
+    in_flight: 240.0         # L = 4000 * 0.060 = 240.0
+    cold_start_s: 6.0
+    scale_signal: "queue_depth"
+    gpu: {type: "none", per_replica: 0, sharing: "none"}
+
+evidence:
+  from_s1:
+    X_gpu_img_s: 2500.0
+    T_cold_s: 20.0
+  from_s2:
+    queue_policy_p95_wait_s: 14.0
+    cpu_policy_p95_wait_s: 141.0
+
+cost:
+  gpu_hour_usd: 0.526
+  gpu_hours_per_day_min: 24.0
+  gpu_hours_per_day_peak: 72.0
+  usd_per_1k_requests: 0.00045
+
+failure_modes:
+  - what: "Flash-sale conveyor burst exceeds GPU cold-start headroom (lambda * T_cold = 80,000 frames in 20s)"
+    detect: "Queue depth > 500 frames or queue wait p95 > 120 ms for 2 consecutive 5s intervals in Prometheus/KEDA"
+    respond: "Pre-scale 1 warm standby GPU pod via Cron schedule before 18:00 shift; enable micro-batching max_batch=256 and shed low-priority audit frames first"
+  - what: "Camera motion blur or occluded barcode causes low-confidence (< 0.65) spike flooding manual chute"
+    detect: "Classification confidence < 0.65 rate > 8% over 1 minute on a specific hub/lane ID"
+    respond: "Bypass automated chute diversion to manual inspection lane for that conveyor ID and alert hub camera operator without stalling GPU batch queue"
+  - what: "Downstream WMS/PLC routing service latency spikes from 60 ms to > 300 ms (IO-bound stall)"
+    detect: "routing-dispatch p95 latency > 120 ms or connection pool saturation > 85% while CPU stays < 25%"
+    respond: "Async worker pool (asyncio Semaphore) sheds slow hub writes to local fallback chute table (default region bin) within 80 ms timeout to keep total request under 200 ms SLO"
+  - what: "GPU pod OOM or CUDA Xid error on a T4 node drops cluster capacity by 33% at peak"
+    detect: "readinessProbe /readyz failure or NVIDIA DCGM Xid/ECC counter increment"
+    respond: "Kubernetes removes pod from Service endpoints immediately, KEDA/PDB keeps remaining 2 replicas serving at ~80% util while Kueue schedules replacement on healthy node"
