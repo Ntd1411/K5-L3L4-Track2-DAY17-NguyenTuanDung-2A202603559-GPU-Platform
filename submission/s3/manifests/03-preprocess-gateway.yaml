@@ -7,7 +7,7 @@ metadata:
     app: preprocess-gateway
     tier: cpu
 spec:
-  replicas: 3
+  replicas: 4
   selector:
     matchLabels:
       app: preprocess-gateway
@@ -65,8 +65,8 @@ spec:
     apiVersion: apps/v1
     kind: Deployment
     name: preprocess-gateway
-  minReplicas: 3
-  maxReplicas: 16
+  minReplicas: 4
+  maxReplicas: 20
   metrics:
     - type: Resource
       resource:

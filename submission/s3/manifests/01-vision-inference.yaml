@@ -30,27 +30,27 @@ spec:
             - name: MAX_BATCH_SIZE
               value: "256"
             - name: BATCH_WAIT_MS
-              value: "10"
+              value: "5"
             - name: PRECISION
-              value: "fp16"
+              value: "fp16-channels-last"
           resources:
             requests:
               cpu: "2"
               memory: "6Gi"
               nvidia.com/gpu: 1
             limits:
-              cpu: "4"
+              cpu: "2"
               memory: "8Gi"
               nvidia.com/gpu: 1
-          # Model weights + FP16 warmup take ~20s (T_cold_s); startupProbe protects cold boot.
+          # In-process model warmup takes ~0.41s (S1 T_cold_s); container pull/init adds up to ~20s.
           startupProbe:
             httpGet:
               path: /readyz
               port: 8000
-            initialDelaySeconds: 10
+            initialDelaySeconds: 2
             periodSeconds: 2
             failureThreshold: 15
-          # Readiness only succeeds once ResNet-18 weights and GPU warmup batch complete.
+          # Readiness only succeeds once ResNet-18 FP16 weights and channels_last warmup finish.
           readinessProbe:
             httpGet:
               path: /readyz
